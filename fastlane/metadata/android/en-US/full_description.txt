@@ -1,0 +1,12 @@
+Regenorakel is a free, ad-free, open-source rain radar app for Germany powered by open weather data from the German Weather Service (DWD).
+
+Features:
+• Interactive rain radar map (MapLibre + OpenFreeMap) with a clean light radar style and detailed OSM style
+• DWD precipitation radar + 2-hour nowcast forecast in 5-minute steps (-60 min to +120 min)
+• Smooth timeline animation with play/pause and manual time slider (Europe/Berlin local time)
+• Center map on your current location (with optional background location support)
+• Rain alert notifications when an approaching rain field is detected near your location
+• Animated home screen widget with 2h forecast playback, play/pause, and +/- zoom
+• 100% open source, no ads, no tracking, no Google Play Services
+
+Data: Deutscher Wetterdienst (GeoNutzV) • Map: OpenFreeMap / OpenStreetMap (ODbL) • BKG TopPlusOpen (dl-de/by-2-0).

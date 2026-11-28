@@ -1,0 +1,1 @@
+Rain radar & 2h nowcast for Germany (DWD) with animated widget and alerts

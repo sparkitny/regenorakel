@@ -1,0 +1,29 @@
+# Reference F-Droid metadata recipe for submitting to https://gitlab.com/fdroid/fdroiddata
+
+Categories:
+  - Science & Education
+  - Navigation
+License: Apache-2.0
+AuthorName: Sebastian Parkitny
+AuthorEmail: sebastian.parkitny.development@gmail.com
+SourceCode: https://github.com/sparkitny/regenorakel
+IssueTracker: https://github.com/sparkitny/regenorakel/issues
+Changelog: https://github.com/sparkitny/regenorakel/releases
+
+AutoName: Regenorakel
+
+RepoType: git
+Repo: https://github.com/sparkitny/regenorakel.git
+
+Builds:
+  - versionName: 1.0.0
+    versionCode: 1
+    commit: v1.0.0
+    subdir: app
+    gradle:
+      - yes
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 1.0.0
+CurrentVersionCode: 1

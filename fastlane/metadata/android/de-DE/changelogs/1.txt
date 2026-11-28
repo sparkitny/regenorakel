@@ -1,0 +1,5 @@
+Erste Veröffentlichung von Regenorakel:
+- DWD-Niederschlagsradar & 2-Stunden-Nowcast-Prognose
+- Interaktive OpenFreeMap-Basiskarte (Hell & Detail)
+- Standort-Fokus und optionale Regenwarnungen per Benachrichtigung
+- Animiertes Home-Screen-Widget mit Play/Pause und +/- Zoom

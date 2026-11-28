@@ -1,0 +1,5 @@
+Versión inicial de Regenorakel:
+- Radar de precipitación DWD y pronóstico nowcast de 2 horas
+- Mapa base interactivo de OpenFreeMap (Claro y Detallado)
+- Enfoque de ubicación y notificaciones opcionales de lluvia entrante
+- Widget animado en pantalla de inicio con reproducir/pausar y zoom +/-

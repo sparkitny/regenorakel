@@ -1,0 +1,1 @@
+Radar de lluvia y pronóstico 2h para Alemania (DWD) con widget y alertas

@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Regenorakel</string>
+    <string name="widget_description">Animierte Regenradar-Prognose (DWD)</string>
+    <string name="widget_loading">Regenorakel • Lädt Prognose…</string>
+    <string name="widget_refresh">Radar aktualisieren</string>
+    <string name="widget_play_pause">Animation starten oder stoppen</string>
+    <string name="widget_zoom_in">Hineinzoomen</string>
+    <string name="widget_zoom_out">Herauszoomen</string>
+    <string name="widget_attribution">DWD • OpenFreeMap</string>
+</resources>

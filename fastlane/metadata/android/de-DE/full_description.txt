@@ -1,0 +1,12 @@
+Regenorakel ist eine kostenlose, werbefreie Open-Source-Regenradar-App für Deutschland auf Basis der offenen Wetterdaten des Deutschen Wetterdienstes (DWD).
+
+Funktionen:
+• Interaktive Regenradar-Karte (MapLibre + OpenFreeMap) mit hellem Radar-Stil und detailreicher OSM-Ansicht
+• DWD-Niederschlagsradar + 2-Stunden-Nowcast-Prognose in 5-Minuten-Schritten (-60 Min. bis +120 Min.)
+• Flüssige Zeit-Animation mit Play/Pause und manuellem Zeitslider (Ortszeit Europe/Berlin)
+• Standort-Fokus auf deine eigene Position (optional auch im Hintergrund)
+• Regenwarnungen per Benachrichtigung, sobald sich ein Regenfeld deinem Standort nähert
+• Animiertes Home-Screen-Widget mit 2h-Prognose, Play/Pause und +/- Zoom
+• 100 % Open Source, ohne Werbung, ohne Tracking und ohne Google Play Services
+
+Datenbasis: Deutscher Wetterdienst (GeoNutzV) • Karte: OpenFreeMap / OpenStreetMap (ODbL) • BKG TopPlusOpen (dl-de/by-2-0).

@@ -1,0 +1,5 @@
+Initial release of Regenorakel:
+- DWD precipitation radar & 2-hour nowcast forecast
+- Interactive OpenFreeMap basemap (Light & Detailed)
+- Location focus and optional approaching-rain notifications
+- Animated home screen widget with play/pause and +/- zoom
