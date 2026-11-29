@@ -54,14 +54,22 @@ class RadarWidgetProvider : AppWidgetProvider() {
                 triggerImmediateAsyncUpdate(context)
             }
             ACTION_ZOOM_IN -> {
-                prefs.widgetZoom = (prefs.widgetZoom + 1)
-                    .coerceAtMost(AppPreferences.MAX_WIDGET_ZOOM)
-                triggerImmediateAsyncUpdate(context)
+                val oldZoom = prefs.widgetZoom
+                val newZoom = (oldZoom + 1).coerceAtMost(AppPreferences.MAX_WIDGET_ZOOM)
+                if (newZoom != oldZoom) {
+                    prefs.widgetZoom = newZoom
+                    pushInstantZoomPreview(context, zoomDelta = +1, isAutoPlaying = prefs.widgetAutoPlay)
+                    triggerImmediateAsyncUpdate(context)
+                }
             }
             ACTION_ZOOM_OUT -> {
-                prefs.widgetZoom = (prefs.widgetZoom - 1)
-                    .coerceAtLeast(AppPreferences.MIN_WIDGET_ZOOM)
-                triggerImmediateAsyncUpdate(context)
+                val oldZoom = prefs.widgetZoom
+                val newZoom = (oldZoom - 1).coerceAtLeast(AppPreferences.MIN_WIDGET_ZOOM)
+                if (newZoom != oldZoom) {
+                    prefs.widgetZoom = newZoom
+                    pushInstantZoomPreview(context, zoomDelta = -1, isAutoPlaying = prefs.widgetAutoPlay)
+                    triggerImmediateAsyncUpdate(context)
+                }
             }
             ACTION_TOGGLE_PLAY -> {
                 val newAutoPlay = !prefs.widgetAutoPlay
@@ -85,6 +93,23 @@ class RadarWidgetProvider : AppWidgetProvider() {
                     triggerImmediateAsyncUpdate(context)
                 }
             }
+        }
+    }
+
+    private fun pushInstantZoomPreview(context: Context, zoomDelta: Int, isAutoPlaying: Boolean) {
+        val preview = RadarWidgetRenderer.createInstantZoomPreview(zoomDelta) ?: return
+        val manager = AppWidgetManager.getInstance(context)
+        val widgetIds = manager.getAppWidgetIds(
+            ComponentName(context, RadarWidgetProvider::class.java)
+        )
+        val views = buildRemoteViews(
+            context = context,
+            frames = listOf(preview),
+            isAutoPlaying = false,
+            showPauseIcon = isAutoPlaying
+        )
+        for (widgetId in widgetIds) {
+            manager.updateAppWidget(widgetId, views)
         }
     }
 

@@ -5,6 +5,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
+import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -43,14 +45,50 @@ object RadarWidgetRenderer {
     private val LOCAL_TIME_FORMATTER: DateTimeFormatter =
         DateTimeFormatter.ofPattern("HH:mm").withZone(LOCAL_ZONE)
 
-    // In-memory cache of last rendered frames for instant Play/Pause toggling
+    // Cache last 6 BKG basemaps by bbox so zooming back and forth is near-instant
+    private val basemapCache = object : LruCache<String, Bitmap>(6) {}
+
+    // In-memory cache of last rendered frames for instant Play/Pause and digital zoom preview
     @Volatile
     var lastRenderedFrames: List<RenderedWidgetFrame> = emptyList()
         private set
 
     /**
+     * Generates an instant (<20ms, zero-network) digital zoom preview of the cached frame
+     * while the sharp new zoom level is downloaded in the background.
+     */
+    fun createInstantZoomPreview(zoomDelta: Int): RenderedWidgetFrame? {
+        val current = lastRenderedFrames.firstOrNull() ?: return null
+        val src = current.bitmap
+        val out = Bitmap.createBitmap(CANVAS_SIZE, CANVAS_SIZE, Bitmap.Config.RGB_565)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.parseColor("#EEF2F5"))
+
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        if (zoomDelta > 0) {
+            // Zoom in: crop center 50% and scale up to fill 256x256
+            val quarter = CANVAS_SIZE / 4
+            val srcRect = Rect(quarter, quarter, CANVAS_SIZE - quarter, CANVAS_SIZE - quarter)
+            val dstRect = Rect(0, 0, CANVAS_SIZE, CANVAS_SIZE)
+            canvas.drawBitmap(src, srcRect, dstRect, paint)
+        } else {
+            // Zoom out: shrink into center 50%
+            val quarter = CANVAS_SIZE / 4
+            val srcRect = Rect(0, 0, CANVAS_SIZE, CANVAS_SIZE)
+            val dstRect = Rect(quarter, quarter, CANVAS_SIZE - quarter, CANVAS_SIZE - quarter)
+            canvas.drawBitmap(src, srcRect, dstRect, paint)
+        }
+
+        return RenderedWidgetFrame(
+            bitmap = out,
+            timeLabel = current.timeLabel,
+            offsetLabel = "Zoom…"
+        )
+    }
+
+    /**
      * Progressive two-phase render:
-     * 1) Downloads the fixed BKG basemap + current radar frame in parallel and invokes [onFirstFrameReady] immediately (~200ms).
+     * 1) Fetches/reuses the fixed BKG basemap + current radar frame in parallel and invokes [onFirstFrameReady].
      * 2) Downloads the remaining 4 radar overlays in parallel, reuses the basemap, and returns all 5 frames.
      */
     suspend fun renderForecastFrames(
@@ -107,13 +145,20 @@ object RadarWidgetRenderer {
             )
         }
 
-        // Phase 1: Fixed BKG basemap + "now" (0 min) radar frame in parallel
         val nowOffset = if (offsets.contains(0)) 0 else offsets.first()
         val nowInstant = baseInstant.plus(nowOffset.toLong(), ChronoUnit.MINUTES)
 
+        // Phase 1: Cached/fast BKG basemap + current (0 min) radar frame in parallel
         val (basemapBitmap, nowRadarBitmap) = coroutineScope {
-            val baseDeferred = async { downloadBitmap(basemapUrl) }
-            val nowRadarDeferred = async { downloadBitmap(buildRadarUrl(nowInstant)) }
+            val baseDeferred = async {
+                synchronized(basemapCache) { basemapCache.get(bbox) }
+                    ?: downloadBitmap(basemapUrl, timeoutMs = 5000)?.also { fresh ->
+                        synchronized(basemapCache) { basemapCache.put(bbox, fresh) }
+                    }
+            }
+            val nowRadarDeferred = async {
+                downloadBitmapWithRetry(buildRadarUrl(nowInstant))
+            }
             Pair(baseDeferred.await(), nowRadarDeferred.await())
         }
 
@@ -127,21 +172,19 @@ object RadarWidgetRenderer {
         nowRadarBitmap?.recycle()
 
         if (!includeForecastFrames) {
-            basemapBitmap?.recycle()
             val single = listOf(nowFrame)
             lastRenderedFrames = single
             return@withContext single
         }
 
-        // Deliver current frame immediately so zoom responds in ~200ms
         onFirstFrameReady?.invoke(nowFrame)
 
-        // Phase 2: Remaining 4 frames in parallel
+        // Phase 2: Remaining 4 forecast frames in parallel
         val remainingFramesMap = coroutineScope {
             offsets.filter { it != nowOffset }.map { offsetMin ->
                 async {
                     val frameInstant = baseInstant.plus(offsetMin.toLong(), ChronoUnit.MINUTES)
-                    val radarBitmap = downloadBitmap(buildRadarUrl(frameInstant))
+                    val radarBitmap = downloadBitmapWithRetry(buildRadarUrl(frameInstant))
                     val frame = composeFrame(
                         basemapBitmap = basemapBitmap,
                         radarBitmap = radarBitmap,
@@ -154,8 +197,6 @@ object RadarWidgetRenderer {
                 }
             }.awaitAll().toMap()
         }
-
-        basemapBitmap?.recycle()
 
         val allFrames = offsets.map { offset ->
             if (offset == nowOffset) nowFrame else remainingFramesMap.getValue(offset)
@@ -175,7 +216,7 @@ object RadarWidgetRenderer {
         val canvas = Canvas(output)
         canvas.drawColor(Color.parseColor("#EEF2F5"))
 
-        if (basemapBitmap != null) {
+        if (basemapBitmap != null && !basemapBitmap.isRecycled) {
             canvas.drawBitmap(basemapBitmap, 0f, 0f, null)
         }
         if (radarBitmap != null) {
@@ -209,16 +250,23 @@ object RadarWidgetRenderer {
         )
     }
 
-    private fun downloadBitmap(urlString: String): Bitmap? {
+    private fun downloadBitmapWithRetry(urlString: String): Bitmap? {
+        return downloadBitmap(urlString, timeoutMs = 8000)
+            ?: downloadBitmap(urlString, timeoutMs = 8000)
+    }
+
+    private fun downloadBitmap(urlString: String, timeoutMs: Int): Bitmap? {
         return runCatching {
             val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 5000
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", USER_AGENT)
             }
             try {
                 if (connection.responseCode != HttpURLConnection.HTTP_OK) return@runCatching null
+                val contentType = connection.contentType.orEmpty()
+                if (!contentType.startsWith("image/")) return@runCatching null
                 connection.inputStream.use { BitmapFactory.decodeStream(it) }
             } finally {
                 connection.disconnect()

@@ -30,10 +30,10 @@ enum class RadarProvider(
         wmsBaseUrl = "https://maps.dwd.de/geoserver/dwd/wms",
         layerName = "dwd:Radar_rv_product_1x1km_ger",
         stepMinutes = 5,
-        pastMinutes = -60,
-        futureMinutes = 120,
-        widgetOffsetsMinutes = listOf(0, 30, 60, 90, 120),
-        alertForecastOffsetsMinutes = listOf(10, 20, 30, 45, 60, 90, 120),
+        pastMinutes = -30,
+        futureMinutes = 115,
+        widgetOffsetsMinutes = listOf(0, 30, 60, 90, 115),
+        alertForecastOffsetsMinutes = listOf(10, 20, 30, 45, 60, 90, 115),
         defaultLat = 51.1657,
         defaultLon = 10.4515,
         defaultZoom = 5.5
@@ -66,7 +66,13 @@ enum class RadarProvider(
     );
 
     fun floorBaseInstant(referenceNow: Instant = Instant.now()): Instant {
-        val utc = referenceNow.truncatedTo(ChronoUnit.MINUTES).atZone(ZoneOffset.UTC)
+        // Account for ~5-minute DWD/FMI radar publication lag so max forecast steps never hit "time out of range"
+        val adjustedNow = if (stepMinutes < 60) {
+            referenceNow.minus(5, ChronoUnit.MINUTES)
+        } else {
+            referenceNow
+        }
+        val utc = adjustedNow.truncatedTo(ChronoUnit.MINUTES).atZone(ZoneOffset.UTC)
         return if (stepMinutes >= 60) {
             utc.withMinute(0).withSecond(0).withNano(0).toInstant()
         } else {
