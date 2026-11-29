@@ -375,6 +375,13 @@ fun RadarMapScreen(
                         expanded = showBasemapMenu,
                         onDismissRequest = { showBasemapMenu = false }
                     ) {
+                        Text(
+                            text = "Basiskarte",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
                         BasemapType.entries.forEach { type ->
                             DropdownMenuItem(
                                 text = { Text(type.label) },
@@ -389,6 +396,50 @@ fun RadarMapScreen(
                                 onClick = {
                                     viewModel.setBasemapType(type)
                                     showBasemapMenu = false
+                                }
+                            )
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                        Text(
+                            text = "Radar-Quelle",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                        RadarProviderMode.entries.forEach { mode ->
+                            DropdownMenuItem(
+                                text = { Text(mode.label) },
+                                trailingIcon = {
+                                    if (uiState.radarProviderMode == mode) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Aktiv"
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    viewModel.setRadarProviderMode(mode)
+                                    showBasemapMenu = false
+                                    if (mode != RadarProviderMode.AUTO) {
+                                        val targetProvider = RadarProvider.resolve(mode, null)
+                                        mapLibreMap?.animateCamera(
+                                            CameraUpdateFactory.newCameraPosition(
+                                                CameraPosition.Builder()
+                                                    .target(
+                                                        LatLng(
+                                                            targetProvider.defaultLat,
+                                                            targetProvider.defaultLon
+                                                        )
+                                                    )
+                                                    .zoom(targetProvider.defaultZoom)
+                                                    .build()
+                                            ),
+                                            700
+                                        )
+                                    }
                                 }
                             )
                         }
@@ -733,10 +784,10 @@ private fun AboutAndLicensesDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 LicenseSection(
-                    title = "Niederschlagsradar",
-                    body = "Datenbasis: Deutscher Wetterdienst (DWD)\n" +
-                        "Layer: dwd:Radar_rv_product_1x1km_ger über DWD GeoServer WMS (maps.dwd.de).\n" +
-                        "Lizenz: Open Data / GeoNutzV. Darstellung als halbtransparentes Karten-Overlay."
+                    title = "Niederschlagsradar & Prognosen",
+                    body = "• Deutschland: Deutscher Wetterdienst (DWD) – Radar_rv_product_1x1km_ger (Open Data / GeoNutzV)\n" +
+                        "• Europa: Deutscher Wetterdienst (DWD) – ICON-EU 1h-Niederschlagsprognose (Open Data / GeoNutzV)\n" +
+                        "• Finnland: Finnish Meteorological Institute (FMI) – Radar WMS (CC BY 4.0)"
                 )
 
                 HorizontalDivider()
@@ -898,13 +949,13 @@ private fun RadarControlPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = uiState.basemapType.attribution,
+                    text = "Daten: ${uiState.activeProvider.shortName} • © OpenFreeMap / © OSM",
                     fontSize = 10.sp,
                     lineHeight = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "Europe/Berlin",
+                    text = "Lokalzeit",
                     fontSize = 10.sp,
                     lineHeight = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -916,11 +967,7 @@ private fun RadarControlPanel(
 
 @Composable
 private fun OffsetBadge(offsetMinutes: Int) {
-    val label = when {
-        offsetMinutes == 0 -> "Aktuell"
-        offsetMinutes < 0 -> "$offsetMinutes Min."
-        else -> "+$offsetMinutes Min."
-    }
+    val label = RadarProvider.formatOffsetLabel(offsetMinutes)
 
     val containerColor = when {
         offsetMinutes == 0 -> MaterialTheme.colorScheme.primaryContainer

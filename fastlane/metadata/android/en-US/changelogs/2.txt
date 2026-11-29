@@ -1,0 +1,4 @@
+Version 1.1.0:
+- Europe support: DWD ICON-EU (12h precipitation forecast across Europe) & FMI Radar (Finland)
+- Automatic region detection based on location + manual provider selector in the layer menu
+- Faster widget with fixed BKG basemap and responsive two-phase zoom

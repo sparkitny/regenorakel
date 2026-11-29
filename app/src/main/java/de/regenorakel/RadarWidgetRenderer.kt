@@ -14,7 +14,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
 import java.time.ZoneId
-import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -35,23 +34,14 @@ object RadarWidgetRenderer {
     private const val TILE_SIZE = 256
     private const val ORIGIN_SHIFT = 20037508.342789244 // Math.PI * 6378137.0
 
-    private const val GERMANY_LAT = 51.1657
-    private const val GERMANY_LON = 10.4515
-
-    // Fixed, fast, 100% open-data basemap: BKG TopPlusOpen WMS (dl-de/by-2-0)
+    // Fixed, fast, 100% open-data basemap: BKG TopPlusOpen WMS (dl-de/by-2-0, covers Germany & Europe)
     private const val BKG_TOPPLUS_WMS_URL = "https://sgx.geodatenzentrum.de/wms_topplus_open"
     private const val BKG_FIXED_LAYER = "web_light"
-
-    private const val DWD_WMS_BASE_URL = "https://maps.dwd.de/geoserver/dwd/wms"
-    private const val DWD_RADAR_LAYER = "dwd:Radar_rv_product_1x1km_ger"
     private const val USER_AGENT = "Regenorakel-Android/1.0"
 
-    // 5 frames covering Now + 2-hour DWD forecast in 30-minute steps
-    val FORECAST_OFFSETS_MIN = listOf(0, 30, 60, 90, 120)
-
-    private val BERLIN_ZONE: ZoneId = ZoneId.of("Europe/Berlin")
+    private val LOCAL_ZONE: ZoneId = ZoneId.systemDefault()
     private val LOCAL_TIME_FORMATTER: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("HH:mm").withZone(BERLIN_ZONE)
+        DateTimeFormatter.ofPattern("HH:mm").withZone(LOCAL_ZONE)
 
     // In-memory cache of last rendered frames for instant Play/Pause toggling
     @Volatile
@@ -60,18 +50,20 @@ object RadarWidgetRenderer {
 
     /**
      * Progressive two-phase render:
-     * 1) Downloads the fixed BKG basemap + current DWD frame in parallel and invokes [onFirstFrameReady] immediately (~200ms).
-     * 2) Downloads the remaining 4 forecast DWD overlays in parallel, reuses the basemap, and returns all 5 frames.
+     * 1) Downloads the fixed BKG basemap + current radar frame in parallel and invokes [onFirstFrameReady] immediately (~200ms).
+     * 2) Downloads the remaining 4 radar overlays in parallel, reuses the basemap, and returns all 5 frames.
      */
     suspend fun renderForecastFrames(
         location: UserLocation?,
+        providerMode: RadarProviderMode,
         zoom: Int,
         includeForecastFrames: Boolean = true,
         referenceNow: Instant = Instant.now(),
         onFirstFrameReady: (suspend (RenderedWidgetFrame) -> Unit)? = null
     ): List<RenderedWidgetFrame> = withContext(Dispatchers.IO) {
-        val centerLat = location?.latitude ?: GERMANY_LAT
-        val centerLon = location?.longitude ?: GERMANY_LON
+        val provider = RadarProvider.resolve(providerMode, location)
+        val centerLat = location?.latitude ?: provider.defaultLat
+        val centerLon = location?.longitude ?: provider.defaultLon
         val clampedZoom = zoom.coerceIn(AppPreferences.MIN_WIDGET_ZOOM, AppPreferences.MAX_WIDGET_ZOOM)
 
         val worldPx = TILE_SIZE.toDouble() * (1 shl clampedZoom)
@@ -103,55 +95,50 @@ object RadarWidgetRenderer {
             "&BBOX=$bbox" +
             "&FORMAT=image/png"
 
-        val utcNow = referenceNow.truncatedTo(ChronoUnit.MINUTES).atZone(ZoneOffset.UTC)
-        val flooredMinute = (utcNow.minute / 5) * 5
-        val baseInstant = utcNow
-            .withMinute(flooredMinute)
-            .withSecond(0)
-            .withNano(0)
-            .toInstant()
+        val baseInstant = provider.floorBaseInstant(referenceNow)
+        val offsets = provider.widgetOffsetsMinutes
 
         fun buildRadarUrl(frameInstant: Instant): String {
-            val isoUtc = DateTimeFormatter.ISO_INSTANT.format(frameInstant)
-            return "$DWD_WMS_BASE_URL" +
-                "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap" +
-                "&FORMAT=image/png&TRANSPARENT=true" +
-                "&LAYERS=$DWD_RADAR_LAYER" +
-                "&SRS=EPSG:3857" +
-                "&WIDTH=$CANVAS_SIZE&HEIGHT=$CANVAS_SIZE" +
-                "&BBOX=$bbox" +
-                "&TIME=$isoUtc"
+            return provider.buildWmsImageUrl(
+                srs = "EPSG:3857",
+                bbox = bbox,
+                size = CANVAS_SIZE,
+                isoTimestampUtc = RadarProvider.formatIsoUtc(frameInstant)
+            )
         }
 
-        // Phase 1: Fixed BKG basemap + current (0 min) DWD radar in parallel
+        // Phase 1: Fixed BKG basemap + "now" (0 min) radar frame in parallel
+        val nowOffset = if (offsets.contains(0)) 0 else offsets.first()
+        val nowInstant = baseInstant.plus(nowOffset.toLong(), ChronoUnit.MINUTES)
+
         val (basemapBitmap, nowRadarBitmap) = coroutineScope {
             val baseDeferred = async { downloadBitmap(basemapUrl) }
-            val nowRadarDeferred = async { downloadBitmap(buildRadarUrl(baseInstant)) }
+            val nowRadarDeferred = async { downloadBitmap(buildRadarUrl(nowInstant)) }
             Pair(baseDeferred.await(), nowRadarDeferred.await())
         }
 
-        val firstFrame = composeFrame(
+        val nowFrame = composeFrame(
             basemapBitmap = basemapBitmap,
             radarBitmap = nowRadarBitmap,
             hasUserLocation = location != null,
-            timeLabel = "${LOCAL_TIME_FORMATTER.format(baseInstant)} Uhr",
-            offsetMin = 0
+            timeLabel = "${LOCAL_TIME_FORMATTER.format(nowInstant)} Uhr",
+            offsetMin = nowOffset
         )
         nowRadarBitmap?.recycle()
 
         if (!includeForecastFrames) {
             basemapBitmap?.recycle()
-            val single = listOf(firstFrame)
+            val single = listOf(nowFrame)
             lastRenderedFrames = single
             return@withContext single
         }
 
-        // Deliver frame 0 immediately so zoom feels snappy!
-        onFirstFrameReady?.invoke(firstFrame)
+        // Deliver current frame immediately so zoom responds in ~200ms
+        onFirstFrameReady?.invoke(nowFrame)
 
-        // Phase 2: Remaining 4 forecast frames (+30, +60, +90, +120) in parallel
-        val forecastFrames = coroutineScope {
-            FORECAST_OFFSETS_MIN.drop(1).map { offsetMin ->
+        // Phase 2: Remaining 4 frames in parallel
+        val remainingFramesMap = coroutineScope {
+            offsets.filter { it != nowOffset }.map { offsetMin ->
                 async {
                     val frameInstant = baseInstant.plus(offsetMin.toLong(), ChronoUnit.MINUTES)
                     val radarBitmap = downloadBitmap(buildRadarUrl(frameInstant))
@@ -163,13 +150,16 @@ object RadarWidgetRenderer {
                         offsetMin = offsetMin
                     )
                     radarBitmap?.recycle()
-                    frame
+                    offsetMin to frame
                 }
-            }.awaitAll()
+            }.awaitAll().toMap()
         }
 
         basemapBitmap?.recycle()
-        val allFrames = listOf(firstFrame) + forecastFrames
+
+        val allFrames = offsets.map { offset ->
+            if (offset == nowOffset) nowFrame else remainingFramesMap.getValue(offset)
+        }
         lastRenderedFrames = allFrames
         allFrames
     }
@@ -212,11 +202,10 @@ object RadarWidgetRenderer {
             canvas.drawCircle(cx, cy, 4.2f, dotPaint)
         }
 
-        val offsetLabel = if (offsetMin == 0) "Aktuell" else "+$offsetMin Min."
         return RenderedWidgetFrame(
             bitmap = output,
             timeLabel = timeLabel,
-            offsetLabel = offsetLabel
+            offsetLabel = RadarProvider.formatOffsetLabel(offsetMin)
         )
     }
 

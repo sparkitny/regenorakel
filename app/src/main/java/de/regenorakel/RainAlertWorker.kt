@@ -24,7 +24,10 @@ class RainAlertWorker(
             ?: prefs.getLastLocation()
             ?: return Result.success()
 
-        val checkResult = RainForecastChecker.checkForApproachingRain(location)
+        val checkResult = RainForecastChecker.checkForApproachingRain(
+            location = location,
+            providerMode = prefs.radarProviderMode
+        )
 
         val approachingMin = checkResult.approachingInMinutes
         val approachingTime = checkResult.approachingLocalTime

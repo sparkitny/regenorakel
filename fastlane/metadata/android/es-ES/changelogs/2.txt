@@ -1,0 +1,4 @@
+Versión 1.1.0:
+- Soporte para Europa: DWD ICON-EU (pronóstico de lluvia de 12 h para toda Europa incl. España) y FMI Radar (Finlandia)
+- Detección automática de región según ubicación + selección manual en el menú de capas
+- Widget más rápido con mapa base fijo de BKG y zoom progresivo

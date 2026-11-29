@@ -12,7 +12,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
-import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
@@ -30,6 +29,8 @@ data class RadarUiState(
     val isPlaying: Boolean = false,
     val generationId: Int = 0,
     val basemapType: BasemapType = BasemapType.CARTO_POSITRON,
+    val radarProviderMode: RadarProviderMode = RadarProviderMode.AUTO,
+    val activeProvider: RadarProvider = RadarProvider.DWD_GERMANY,
     val userLocation: UserLocation? = null,
     val rainAlertsEnabled: Boolean = false,
     val isCheckingRain: Boolean = false,
@@ -47,6 +48,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         buildInitialState(
             generationId = 0,
             basemapType = prefs.basemapType,
+            providerMode = prefs.radarProviderMode,
             userLocation = prefs.getLastLocation(),
             rainAlertsEnabled = prefs.rainAlertsEnabled
         )
@@ -87,6 +89,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value = buildInitialState(
             generationId = current.generationId + 1,
             basemapType = current.basemapType,
+            providerMode = current.radarProviderMode,
             userLocation = current.userLocation,
             rainAlertsEnabled = current.rainAlertsEnabled
         )
@@ -96,12 +99,39 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.basemapType == type) return
         prefs.basemapType = type
         _uiState.update { it.copy(basemapType = type) }
+    }
+
+    fun setRadarProviderMode(mode: RadarProviderMode) {
+        if (_uiState.value.radarProviderMode == mode) return
+        stopAnimation()
+        prefs.radarProviderMode = mode
+        val current = _uiState.value
+        _uiState.value = buildInitialState(
+            generationId = current.generationId + 1,
+            basemapType = current.basemapType,
+            providerMode = mode,
+            userLocation = current.userLocation,
+            rainAlertsEnabled = current.rainAlertsEnabled
+        )
         RadarWidgetUpdateWorker.enqueueImmediate(getApplication())
     }
 
     fun updateUserLocation(location: UserLocation) {
         prefs.saveLastLocation(location)
-        _uiState.update { it.copy(userLocation = location) }
+        val current = _uiState.value
+        val newProvider = RadarProvider.resolve(current.radarProviderMode, location)
+        if (newProvider != current.activeProvider) {
+            stopAnimation()
+            _uiState.value = buildInitialState(
+                generationId = current.generationId + 1,
+                basemapType = current.basemapType,
+                providerMode = current.radarProviderMode,
+                userLocation = location,
+                rainAlertsEnabled = current.rainAlertsEnabled
+            )
+        } else {
+            _uiState.update { it.copy(userLocation = location) }
+        }
         RadarWidgetUpdateWorker.enqueueImmediate(getApplication())
     }
 
@@ -128,20 +158,24 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             _uiState.update { it.copy(isCheckingRain = true, rainCheckSummary = null) }
-            val result = RainForecastChecker.checkForApproachingRain(location)
+            val result = RainForecastChecker.checkForApproachingRain(
+                location = location,
+                providerMode = _uiState.value.radarProviderMode
+            )
             val summary = when {
                 result.isRainingNow ->
-                    "Aktuell wird Niederschlag im Umkreis deines Standorts erkannt."
+                    "Aktuell Niederschlag am Standort erkannt (${result.providerName})."
                 result.approachingInMinutes != null && result.approachingLocalTime != null -> {
                     RainNotificationHelper.showApproachingRainNotification(
                         context = getApplication(),
                         minutesUntilRain = result.approachingInMinutes,
                         localTimeLabel = result.approachingLocalTime
                     )
-                    "Regenfeld nähert sich: in ca. ${result.approachingInMinutes} Min. (ab ${result.approachingLocalTime})."
+                    val offsetText = RadarProvider.formatOffsetLabel(result.approachingInMinutes)
+                    "Regenfeld nähert sich ($offsetText, ab ${result.approachingLocalTime} • ${result.providerName})."
                 }
                 else ->
-                    "In den nächsten 2 Stunden kein Regenfeld an deinem Standort erwartet."
+                    "Kein Regenfeld im Prognosezeitraum erwartet (${result.providerName})."
             }
             _uiState.update { it.copy(isCheckingRain = false, rainCheckSummary = summary) }
         }
@@ -182,57 +216,46 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     private fun buildInitialState(
         generationId: Int,
         basemapType: BasemapType,
+        providerMode: RadarProviderMode,
         userLocation: UserLocation?,
         rainAlertsEnabled: Boolean
     ): RadarUiState {
-        val frames = generateRadarFrames()
-        val nowIndex = frames.indexOfFirst { it.offsetMinutes == 0 }.coerceAtLeast(0)
+        val activeProvider = RadarProvider.resolve(providerMode, userLocation)
+        val frames = generateRadarFrames(activeProvider)
+        val nowIndex = frames.indexOfFirst { it.offsetMinutes == 0 }
+            .takeIf { it >= 0 }
+            ?: (frames.lastIndex.coerceAtLeast(0))
         return RadarUiState(
             frames = frames,
             selectedIndex = nowIndex,
             isPlaying = false,
             generationId = generationId,
             basemapType = basemapType,
+            radarProviderMode = providerMode,
+            activeProvider = activeProvider,
             userLocation = userLocation,
             rainAlertsEnabled = rainAlertsEnabled
         )
     }
 
     companion object {
-        private const val PAST_MINUTES = -60
-        private const val FUTURE_MINUTES = 120
-        private const val STEP_MINUTES = 5
-
-        private const val FRAME_INTERVAL_MS = 600L
+        private const val FRAME_INTERVAL_MS = 650L
         private const val LAST_FRAME_HOLD_MS = 1200L
 
-        private const val DWD_WMS_BASE_URL = "https://maps.dwd.de/geoserver/dwd/wms"
-        private const val DWD_RADAR_LAYER = "dwd:Radar_rv_product_1x1km_ger"
-
-        private val BERLIN_ZONE: ZoneId = ZoneId.of("Europe/Berlin")
-        private val ISO_UTC_FORMATTER: DateTimeFormatter = DateTimeFormatter.ISO_INSTANT
+        private val LOCAL_ZONE: ZoneId = ZoneId.systemDefault()
         private val LOCAL_TIME_FORMATTER: DateTimeFormatter =
-            DateTimeFormatter.ofPattern("HH:mm").withZone(BERLIN_ZONE)
+            DateTimeFormatter.ofPattern("HH:mm").withZone(LOCAL_ZONE)
 
-        /**
-         * Calculates UTC timestamps rounded down to the last full 5-minute mark
-         * from -60 minutes to +120 minutes in 5-minute steps.
-         */
-        fun generateRadarFrames(referenceNow: Instant = Instant.now()): List<RadarFrame> {
-            val utcDateTime = referenceNow
-                .truncatedTo(ChronoUnit.MINUTES)
-                .atZone(ZoneOffset.UTC)
-            val flooredMinute = (utcDateTime.minute / STEP_MINUTES) * STEP_MINUTES
-            val baseInstant = utcDateTime
-                .withMinute(flooredMinute)
-                .withSecond(0)
-                .withNano(0)
-                .toInstant()
+        fun generateRadarFrames(
+            provider: RadarProvider,
+            referenceNow: Instant = Instant.now()
+        ): List<RadarFrame> {
+            val baseInstant = provider.floorBaseInstant(referenceNow)
+            val offsets = (provider.pastMinutes..provider.futureMinutes step provider.stepMinutes).toList()
 
-            val offsets = (PAST_MINUTES..FUTURE_MINUTES step STEP_MINUTES).toList()
             return offsets.mapIndexed { index, offsetMinutes ->
                 val frameInstant = baseInstant.plus(offsetMinutes.toLong(), ChronoUnit.MINUTES)
-                val isoTimestampUtc = ISO_UTC_FORMATTER.format(frameInstant)
+                val isoTimestampUtc = RadarProvider.formatIsoUtc(frameInstant)
                 val localTimeLabel = "${LOCAL_TIME_FORMATTER.format(frameInstant)} Uhr"
 
                 RadarFrame(
@@ -240,24 +263,9 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                     isoTimestampUtc = isoTimestampUtc,
                     localTimeLabel = localTimeLabel,
                     offsetMinutes = offsetMinutes,
-                    wmsTileUrl = buildWmsTileUrl(isoTimestampUtc)
+                    wmsTileUrl = provider.buildWmsTileUrl(isoTimestampUtc)
                 )
             }
-        }
-
-        fun buildWmsTileUrl(isoTimestampUtc: String): String {
-            return "$DWD_WMS_BASE_URL" +
-                "?SERVICE=WMS" +
-                "&VERSION=1.1.1" +
-                "&REQUEST=GetMap" +
-                "&FORMAT=image/png" +
-                "&TRANSPARENT=true" +
-                "&LAYERS=$DWD_RADAR_LAYER" +
-                "&SRS=EPSG:3857" +
-                "&WIDTH=256" +
-                "&HEIGHT=256" +
-                "&BBOX={bbox-epsg-3857}" +
-                "&TIME=$isoTimestampUtc"
         }
     }
 }

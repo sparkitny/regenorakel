@@ -1,0 +1,4 @@
+Version 1.1.0:
+- Europa-Unterstützung: DWD ICON-EU (12h-Niederschlagsprognose für ganz Europa inkl. Spanien, Frankreich, Österreich, Schweiz, Italien) & FMI Radar (Finnland)
+- Automatische Regionen-Erkennung nach Standort + manuelle Auswahl im Layer-Menü
+- Schnelleres Widget mit fester BKG-Basiskarte und flüssigem 2-Phasen-Zoom

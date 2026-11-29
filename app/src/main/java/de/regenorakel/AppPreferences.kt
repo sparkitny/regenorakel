@@ -28,6 +28,16 @@ class AppPreferences(context: Context) {
             prefs.edit().putString(KEY_BASEMAP, value.name).apply()
         }
 
+    var radarProviderMode: RadarProviderMode
+        get() {
+            val saved = prefs.getString(KEY_RADAR_PROVIDER_MODE, RadarProviderMode.AUTO.name)
+            return RadarProviderMode.entries.firstOrNull { it.name == saved }
+                ?: RadarProviderMode.AUTO
+        }
+        set(value) {
+            prefs.edit().putString(KEY_RADAR_PROVIDER_MODE, value.name).apply()
+        }
+
     var rainAlertsEnabled: Boolean
         get() = prefs.getBoolean(KEY_RAIN_ALERTS, false)
         set(value) {
@@ -74,6 +84,7 @@ class AppPreferences(context: Context) {
         const val DEFAULT_WIDGET_ZOOM = 8
 
         private const val KEY_BASEMAP = "basemap_type"
+        private const val KEY_RADAR_PROVIDER_MODE = "radar_provider_mode"
         private const val KEY_RAIN_ALERTS = "rain_alerts_enabled"
         private const val KEY_LAST_LAT = "last_lat"
         private const val KEY_LAST_LON = "last_lon"
