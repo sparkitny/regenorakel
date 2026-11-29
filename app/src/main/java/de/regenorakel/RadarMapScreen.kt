@@ -64,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -267,7 +268,9 @@ fun RadarMapScreen(
 
             val tileSet = TileSet("2.1.0", frame.wmsTileUrl).apply {
                 minZoom = 3f
-                maxZoom = 12f
+                // Cap WMS tile zoom at 8 (~1 km/px, matching DWD 1x1km native resolution):
+                // cuts tile requests by ~6x at city zoom and eliminates mixed-zoom tile seams
+                maxZoom = 8f
                 attribution = uiState.activeProvider.shortName
             }
 
@@ -955,13 +958,10 @@ private fun RadarControlPanel(
                     text = "Daten: ${uiState.activeProvider.shortName} • © OpenFreeMap / © OSM",
                     fontSize = 10.sp,
                     lineHeight = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "Lokalzeit",
-                    fontSize = 10.sp,
-                    lineHeight = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
