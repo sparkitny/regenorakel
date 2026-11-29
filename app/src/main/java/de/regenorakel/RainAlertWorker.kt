@@ -29,17 +29,24 @@ class RainAlertWorker(
             providerMode = prefs.radarProviderMode
         )
 
+        if (checkResult.successfulChecks == 0) return Result.retry()
+
         val approachingMin = checkResult.approachingInMinutes
         val approachingTime = checkResult.approachingLocalTime
 
-        if (!checkResult.isRainingNow && approachingMin != null && approachingTime != null) {
+        val shouldNotifyNow = checkResult.isRainingNow
+        val shouldNotifyApproaching = !checkResult.isRainingNow &&
+            approachingMin != null &&
+            approachingTime != null
+
+        if (shouldNotifyNow || shouldNotifyApproaching) {
             val nowMs = System.currentTimeMillis()
             val lastNotifiedMs = prefs.lastNotificationTimestampMs
             if (nowMs - lastNotifiedMs >= NOTIFICATION_COOLDOWN_MS) {
                 RainNotificationHelper.showApproachingRainNotification(
                     context = applicationContext,
-                    minutesUntilRain = approachingMin,
-                    localTimeLabel = approachingTime
+                    minutesUntilRain = if (shouldNotifyNow) 0 else approachingMin!!,
+                    localTimeLabel = if (shouldNotifyNow) "Jetzt" else approachingTime!!
                 )
                 prefs.lastNotificationTimestampMs = nowMs
             }

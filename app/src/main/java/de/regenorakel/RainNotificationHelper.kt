@@ -47,8 +47,17 @@ object RainNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = "Regenfeld nähert sich"
-        val text = "In ca. $minutesUntilRain Min. (ab $localTimeLabel) wird Niederschlag an deinem Standort erwartet."
+        val title = if (minutesUntilRain <= 0) {
+            "Regen am Standort"
+        } else {
+            "Regenfeld nähert sich"
+        }
+        val text = if (minutesUntilRain <= 0) {
+            "Aktuell werden Regenwolken direkt im Umkreis deines Standorts erkannt."
+        } else {
+            val offsetText = RadarProvider.formatOffsetLabel(minutesUntilRain)
+            "Regen in ca. $offsetText (ab $localTimeLabel) an deinem Standort erwartet."
+        }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_rain_notification)
