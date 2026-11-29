@@ -1,5 +1,6 @@
 package de.regenorakel
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -12,6 +13,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
@@ -55,43 +58,49 @@ object RadarWidgetRenderer {
 
     /**
      * Generates an instant (<20ms, zero-network) digital zoom preview of the cached frame
-     * while the sharp new zoom level is downloaded in the background.
+     * (from memory or disk fallback after process restart).
      */
-    fun createInstantZoomPreview(zoomDelta: Int): RenderedWidgetFrame? {
-        val current = lastRenderedFrames.firstOrNull() ?: return null
-        val src = current.bitmap
+    fun createInstantZoomPreview(context: Context, zoomDelta: Int): RenderedWidgetFrame? {
+        val memCurrent = lastRenderedFrames.firstOrNull()
+        val src = memCurrent?.bitmap ?: run {
+            val file = File(context.cacheDir, "widget_last_frame.png")
+            if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
+        } ?: return null
+        val timeLabel = memCurrent?.timeLabel ?: "Regenorakel"
+
         val out = Bitmap.createBitmap(CANVAS_SIZE, CANVAS_SIZE, Bitmap.Config.RGB_565)
         val canvas = Canvas(out)
         canvas.drawColor(Color.parseColor("#EEF2F5"))
 
         val paint = Paint(Paint.FILTER_BITMAP_FLAG)
         if (zoomDelta > 0) {
-            // Zoom in: crop center 50% and scale up to fill 256x256
             val quarter = CANVAS_SIZE / 4
             val srcRect = Rect(quarter, quarter, CANVAS_SIZE - quarter, CANVAS_SIZE - quarter)
             val dstRect = Rect(0, 0, CANVAS_SIZE, CANVAS_SIZE)
             canvas.drawBitmap(src, srcRect, dstRect, paint)
         } else {
-            // Zoom out: shrink into center 50%
             val quarter = CANVAS_SIZE / 4
             val srcRect = Rect(0, 0, CANVAS_SIZE, CANVAS_SIZE)
             val dstRect = Rect(quarter, quarter, CANVAS_SIZE - quarter, CANVAS_SIZE - quarter)
             canvas.drawBitmap(src, srcRect, dstRect, paint)
         }
 
+        if (memCurrent == null) src.recycle()
+
         return RenderedWidgetFrame(
             bitmap = out,
-            timeLabel = current.timeLabel,
+            timeLabel = timeLabel,
             offsetLabel = "Zoom…"
         )
     }
 
     /**
-     * Progressive two-phase render:
+     * Progressive two-phase render (3 lightweight frames = 384 KB total Binder payload):
      * 1) Fetches/reuses the fixed BKG basemap + current radar frame in parallel and invokes [onFirstFrameReady].
-     * 2) Downloads the remaining 4 radar overlays in parallel, reuses the basemap, and returns all 5 frames.
+     * 2) Downloads the remaining 2 radar overlays in parallel, reuses the basemap, and returns all 3 frames.
      */
     suspend fun renderForecastFrames(
+        context: Context,
         location: UserLocation?,
         providerMode: RadarProviderMode,
         zoom: Int,
@@ -170,6 +179,14 @@ object RadarWidgetRenderer {
             offsetMin = nowOffset
         )
         nowRadarBitmap?.recycle()
+
+        // Persist latest frame 0 on disk so instant zoom preview works even after process restart
+        runCatching {
+            val cacheFile = File(context.cacheDir, "widget_last_frame.png")
+            FileOutputStream(cacheFile).use { fos ->
+                nowFrame.bitmap.compress(Bitmap.CompressFormat.PNG, 85, fos)
+            }
+        }
 
         if (!includeForecastFrames) {
             val single = listOf(nowFrame)
@@ -251,8 +268,8 @@ object RadarWidgetRenderer {
     }
 
     private fun downloadBitmapWithRetry(urlString: String): Bitmap? {
-        return downloadBitmap(urlString, timeoutMs = 8000)
-            ?: downloadBitmap(urlString, timeoutMs = 8000)
+        // Keep widget snappy: single fast 4.5s attempt instead of blocking up to 16s on slow DWD nodes
+        return downloadBitmap(urlString, timeoutMs = 4500)
     }
 
     private fun downloadBitmap(urlString: String, timeoutMs: Int): Bitmap? {

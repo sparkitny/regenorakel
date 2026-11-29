@@ -80,14 +80,12 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.layers.CircleLayer
-import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
 import org.maplibre.android.style.layers.PropertyFactory.rasterFadeDuration
 import org.maplibre.android.style.layers.PropertyFactory.rasterOpacity
-import org.maplibre.android.style.layers.PropertyFactory.visibility
 import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.RasterSource
@@ -251,8 +249,7 @@ fun RadarMapScreen(
     }
 
     // Load or rebuild WMS RasterSources and RasterLayers whenever style or timeline refreshes.
-    // Only the active frame + next 2 frames are set VISIBLE (sliding preload window) so we never
-    // flood DWD GeoServer with hundreds of simultaneous tile requests.
+    // All layers remain attached so MapLibre caches every frame locally for smooth, complete playback.
     LaunchedEffect(mapStyle, uiState.generationId) {
         val style = mapStyle ?: return@LaunchedEffect
 
@@ -263,7 +260,6 @@ fun RadarMapScreen(
 
         val activeIndex = uiState.selectedIndex
         val frameCount = uiState.frames.size
-        val preloadIndices = buildPreloadWindow(activeIndex, frameCount)
 
         uiState.frames.forEach { frame ->
             val sourceId = "$RADAR_SOURCE_PREFIX${frame.index}"
@@ -277,11 +273,9 @@ fun RadarMapScreen(
 
             style.addSource(RasterSource(sourceId, tileSet, 256))
 
-            val isActive = frame.index == activeIndex
-            val isVisible = frame.index in preloadIndices
+            val opacity = if (frame.index == activeIndex) ACTIVE_RADAR_OPACITY else 0f
             val layer = RasterLayer(layerId, sourceId).withProperties(
-                visibility(if (isVisible) Property.VISIBLE else Property.NONE),
-                rasterOpacity(if (isActive) ACTIVE_RADAR_OPACITY else 0f),
+                rasterOpacity(opacity),
                 rasterFadeDuration(0f)
             )
             style.addLayer(layer)
@@ -300,38 +294,18 @@ fun RadarMapScreen(
         updateUserLocationMarker(style, uiState.userLocation)
     }
 
-    // Flicker-free frame switching with sliding 3-frame preload window
+    // Flicker-free O(1) frame switching via rasterOpacity
     LaunchedEffect(uiState.selectedIndex, mapStyle) {
         val style = mapStyle ?: return@LaunchedEffect
         val newIndex = uiState.selectedIndex
-        val frameCount = uiState.frames.size
-        if (frameCount == 0 || newIndex == lastVisibleIndex) return@LaunchedEffect
+        if (newIndex == lastVisibleIndex) return@LaunchedEffect
 
-        val oldWindow = if (lastVisibleIndex >= 0) {
-            buildPreloadWindow(lastVisibleIndex, frameCount)
-        } else {
-            emptySet()
+        if (lastVisibleIndex >= 0) {
+            style.getLayerAs<RasterLayer>("$RADAR_LAYER_PREFIX$lastVisibleIndex")
+                ?.setProperties(rasterOpacity(0f))
         }
-        val newWindow = buildPreloadWindow(newIndex, frameCount)
-
-        // Hide layers that left the sliding preload window
-        for (idx in (oldWindow - newWindow)) {
-            style.getLayerAs<RasterLayer>("$RADAR_LAYER_PREFIX$idx")
-                ?.setProperties(
-                    rasterOpacity(0f),
-                    visibility(Property.NONE)
-                )
-        }
-
-        // Make layers inside the new preload window visible (preloaded at 0f, active at 0.75f)
-        for (idx in newWindow) {
-            val opacity = if (idx == newIndex) ACTIVE_RADAR_OPACITY else 0f
-            style.getLayerAs<RasterLayer>("$RADAR_LAYER_PREFIX$idx")
-                ?.setProperties(
-                    visibility(Property.VISIBLE),
-                    rasterOpacity(opacity)
-                )
-        }
+        style.getLayerAs<RasterLayer>("$RADAR_LAYER_PREFIX$newIndex")
+            ?.setProperties(rasterOpacity(ACTIVE_RADAR_OPACITY))
 
         lastVisibleIndex = newIndex
     }
@@ -614,15 +588,6 @@ fun RadarMapScreen(
             onDismiss = { showLicensesDialog = false }
         )
     }
-}
-
-private fun buildPreloadWindow(activeIndex: Int, frameCount: Int): Set<Int> {
-    if (frameCount <= 0) return emptySet()
-    return setOf(
-        activeIndex.coerceIn(0, frameCount - 1),
-        (activeIndex + 1) % frameCount,
-        (activeIndex + 2) % frameCount
-    )
 }
 
 private fun updateUserLocationMarker(style: Style, location: UserLocation?) {

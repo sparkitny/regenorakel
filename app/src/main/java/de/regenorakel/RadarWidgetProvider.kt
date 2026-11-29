@@ -75,7 +75,7 @@ class RadarWidgetProvider : AppWidgetProvider() {
                 val newAutoPlay = !prefs.widgetAutoPlay
                 prefs.widgetAutoPlay = newAutoPlay
                 val cached = RadarWidgetRenderer.lastRenderedFrames
-                val hasEnoughFrames = if (newAutoPlay) cached.size >= 5 else cached.isNotEmpty()
+                val hasEnoughFrames = if (newAutoPlay) cached.size >= FRAME_IMAGE_IDS.size else cached.isNotEmpty()
                 if (hasEnoughFrames) {
                     val manager = AppWidgetManager.getInstance(context)
                     val widgetIds = manager.getAppWidgetIds(
@@ -97,7 +97,7 @@ class RadarWidgetProvider : AppWidgetProvider() {
     }
 
     private fun pushInstantZoomPreview(context: Context, zoomDelta: Int, isAutoPlaying: Boolean) {
-        val preview = RadarWidgetRenderer.createInstantZoomPreview(zoomDelta) ?: return
+        val preview = RadarWidgetRenderer.createInstantZoomPreview(context, zoomDelta) ?: return
         val manager = AppWidgetManager.getInstance(context)
         val widgetIds = manager.getAppWidgetIds(
             ComponentName(context, RadarWidgetProvider::class.java)
@@ -140,17 +140,13 @@ class RadarWidgetProvider : AppWidgetProvider() {
         private val FRAME_IMAGE_IDS = intArrayOf(
             R.id.widget_frame_image_0,
             R.id.widget_frame_image_1,
-            R.id.widget_frame_image_2,
-            R.id.widget_frame_image_3,
-            R.id.widget_frame_image_4
+            R.id.widget_frame_image_2
         )
 
         private val FRAME_TIME_IDS = intArrayOf(
             R.id.widget_frame_time_0,
             R.id.widget_frame_time_1,
-            R.id.widget_frame_time_2,
-            R.id.widget_frame_time_3,
-            R.id.widget_frame_time_4
+            R.id.widget_frame_time_2
         )
 
         fun buildRemoteViews(

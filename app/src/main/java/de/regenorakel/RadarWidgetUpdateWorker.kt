@@ -46,6 +46,7 @@ class RadarWidgetUpdateWorker(
             val autoPlay = prefs.widgetAutoPlay
 
             val frames = RadarWidgetRenderer.renderForecastFrames(
+                context = appCtx,
                 location = location,
                 providerMode = prefs.radarProviderMode,
                 zoom = prefs.widgetZoom,
