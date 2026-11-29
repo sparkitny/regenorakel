@@ -20,7 +20,7 @@ class RadarWidgetUpdateWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
-        renderAndPushToAllWidgets(applicationContext)
+        renderAndPushToAllWidgets(applicationContext, progressive = false)
         return Result.success()
     }
 
@@ -28,7 +28,10 @@ class RadarWidgetUpdateWorker(
         private const val PERIODIC_WORK_NAME = "regenorakel_widget_periodic_update"
         private const val IMMEDIATE_WORK_NAME = "regenorakel_widget_immediate_update"
 
-        suspend fun renderAndPushToAllWidgets(context: Context) {
+        suspend fun renderAndPushToAllWidgets(
+            context: Context,
+            progressive: Boolean = true
+        ) {
             val appCtx = context.applicationContext
             val manager = AppWidgetManager.getInstance(appCtx)
             val component = ComponentName(appCtx, RadarWidgetProvider::class.java)
@@ -40,21 +43,38 @@ class RadarWidgetUpdateWorker(
                 ?.also { prefs.saveLastLocation(it) }
                 ?: prefs.getLastLocation()
 
+            val autoPlay = prefs.widgetAutoPlay
+
             val frames = RadarWidgetRenderer.renderForecastFrames(
-                context = appCtx,
                 location = location,
-                basemapType = prefs.basemapType,
-                zoom = prefs.widgetZoom
+                zoom = prefs.widgetZoom,
+                includeForecastFrames = autoPlay,
+                onFirstFrameReady = if (progressive && autoPlay) {
+                    { firstFrame ->
+                        // Push frame 0 immediately so zoom responds in ~200ms
+                        val previewViews = RadarWidgetProvider.buildRemoteViews(
+                            context = appCtx,
+                            frames = listOf(firstFrame),
+                            isAutoPlaying = false,
+                            showPauseIcon = true
+                        )
+                        for (widgetId in widgetIds) {
+                            manager.updateAppWidget(widgetId, previewViews)
+                        }
+                    }
+                } else {
+                    null
+                }
             )
 
-            val views = RadarWidgetProvider.buildRemoteViews(
+            val finalViews = RadarWidgetProvider.buildRemoteViews(
                 context = appCtx,
                 frames = frames,
-                isAutoPlaying = prefs.widgetAutoPlay
+                isAutoPlaying = autoPlay
             )
 
             for (widgetId in widgetIds) {
-                manager.updateAppWidget(widgetId, views)
+                manager.updateAppWidget(widgetId, finalViews)
             }
         }
 

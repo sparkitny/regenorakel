@@ -10,6 +10,7 @@ import android.view.View
 import android.widget.RemoteViews
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
@@ -66,8 +67,8 @@ class RadarWidgetProvider : AppWidgetProvider() {
                 val newAutoPlay = !prefs.widgetAutoPlay
                 prefs.widgetAutoPlay = newAutoPlay
                 val cached = RadarWidgetRenderer.lastRenderedFrames
-                if (cached.isNotEmpty()) {
-                    // Instant toggle using already rendered frames (0 ms network)
+                val hasEnoughFrames = if (newAutoPlay) cached.size >= 5 else cached.isNotEmpty()
+                if (hasEnoughFrames) {
                     val manager = AppWidgetManager.getInstance(context)
                     val widgetIds = manager.getAppWidgetIds(
                         ComponentName(context, RadarWidgetProvider::class.java)
@@ -90,9 +91,11 @@ class RadarWidgetProvider : AppWidgetProvider() {
     private fun triggerImmediateAsyncUpdate(context: Context) {
         val pendingResult = goAsync()
         val appCtx = context.applicationContext
-        widgetScope.launch {
+        // Cancel any previous in-flight zoom/refresh so rapid taps stay responsive
+        activeUpdateJob?.cancel()
+        activeUpdateJob = widgetScope.launch {
             try {
-                RadarWidgetUpdateWorker.renderAndPushToAllWidgets(appCtx)
+                RadarWidgetUpdateWorker.renderAndPushToAllWidgets(appCtx, progressive = true)
             } finally {
                 pendingResult.finish()
             }
@@ -106,6 +109,8 @@ class RadarWidgetProvider : AppWidgetProvider() {
         const val ACTION_TOGGLE_PLAY = "de.regenorakel.widget.ACTION_TOGGLE_PLAY"
 
         private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        @Volatile
+        private var activeUpdateJob: Job? = null
 
         private val FRAME_IMAGE_IDS = intArrayOf(
             R.id.widget_frame_image_0,
@@ -126,7 +131,8 @@ class RadarWidgetProvider : AppWidgetProvider() {
         fun buildRemoteViews(
             context: Context,
             frames: List<RenderedWidgetFrame>,
-            isAutoPlaying: Boolean
+            isAutoPlaying: Boolean,
+            showPauseIcon: Boolean = isAutoPlaying
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_radar)
 
@@ -140,10 +146,9 @@ class RadarWidgetProvider : AppWidgetProvider() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            // Update Play/Pause icon
             views.setImageViewResource(
                 R.id.widget_play_pause_button,
-                if (isAutoPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
+                if (showPauseIcon) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
             )
 
             if (frames.isEmpty()) {
@@ -154,11 +159,11 @@ class RadarWidgetProvider : AppWidgetProvider() {
             } else {
                 views.setViewVisibility(R.id.widget_loading_label, View.GONE)
 
-                if (isAutoPlaying) {
+                if (isAutoPlaying && frames.size >= FRAME_IMAGE_IDS.size) {
                     views.setViewVisibility(R.id.widget_flipper, View.VISIBLE)
                     views.setViewVisibility(R.id.widget_static_container, View.GONE)
                     for (i in FRAME_IMAGE_IDS.indices) {
-                        val frame = frames.getOrNull(i) ?: continue
+                        val frame = frames[i]
                         views.setImageViewBitmap(FRAME_IMAGE_IDS[i], frame.bitmap)
                         views.setTextViewText(
                             FRAME_TIME_IDS[i],

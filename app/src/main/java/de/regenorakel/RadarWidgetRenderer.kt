@@ -1,6 +1,5 @@
 package de.regenorakel
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -10,13 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import org.maplibre.android.MapLibre
-import org.maplibre.android.geometry.LatLngBounds
-import org.maplibre.android.maps.Style
-import org.maplibre.android.snapshotter.MapSnapshotter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
@@ -25,11 +18,8 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
-import kotlin.coroutines.resume
-import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.ln
-import kotlin.math.sinh
 import kotlin.math.tan
 
 data class RenderedWidgetFrame(
@@ -48,13 +38,10 @@ object RadarWidgetRenderer {
     private const val GERMANY_LAT = 51.1657
     private const val GERMANY_LON = 10.4515
 
-    private const val OPENFREEMAP_POSITRON_STYLE_URL =
-        "https://tiles.openfreemap.org/styles/positron"
-    private const val OPENFREEMAP_LIBERTY_STYLE_URL =
-        "https://tiles.openfreemap.org/styles/liberty"
-
-    // Official German Federal Agency for Cartography and Geodesy (BKG) Open Data fallback (dl-de/by-2-0)
+    // Fixed, fast, 100% open-data basemap: BKG TopPlusOpen WMS (dl-de/by-2-0)
     private const val BKG_TOPPLUS_WMS_URL = "https://sgx.geodatenzentrum.de/wms_topplus_open"
+    private const val BKG_FIXED_LAYER = "web_light"
+
     private const val DWD_WMS_BASE_URL = "https://maps.dwd.de/geoserver/dwd/wms"
     private const val DWD_RADAR_LAYER = "dwd:Radar_rv_product_1x1km_ger"
     private const val USER_AGENT = "Regenorakel-Android/1.0"
@@ -71,12 +58,17 @@ object RadarWidgetRenderer {
     var lastRenderedFrames: List<RenderedWidgetFrame> = emptyList()
         private set
 
+    /**
+     * Progressive two-phase render:
+     * 1) Downloads the fixed BKG basemap + current DWD frame in parallel and invokes [onFirstFrameReady] immediately (~200ms).
+     * 2) Downloads the remaining 4 forecast DWD overlays in parallel, reuses the basemap, and returns all 5 frames.
+     */
     suspend fun renderForecastFrames(
-        context: Context,
         location: UserLocation?,
-        basemapType: BasemapType,
         zoom: Int,
-        referenceNow: Instant = Instant.now()
+        includeForecastFrames: Boolean = true,
+        referenceNow: Instant = Instant.now(),
+        onFirstFrameReady: (suspend (RenderedWidgetFrame) -> Unit)? = null
     ): List<RenderedWidgetFrame> = withContext(Dispatchers.IO) {
         val centerLat = location?.latitude ?: GERMANY_LAT
         val centerLon = location?.longitude ?: GERMANY_LON
@@ -101,22 +93,11 @@ object RadarWidgetRenderer {
         val maxY = ORIGIN_SHIFT - (topLeftPxY / worldPx) * 2.0 * ORIGIN_SHIFT
         val minY = ORIGIN_SHIFT - (bottomRightPxY / worldPx) * 2.0 * ORIGIN_SHIFT
 
-        // Convert viewport edges to WGS84 LatLngBounds for OpenFreeMap MapSnapshotter
-        val westLon = (topLeftPxX / worldPx) * 360.0 - 180.0
-        val eastLon = (bottomRightPxX / worldPx) * 360.0 - 180.0
-        val northLat = Math.toDegrees(atan(sinh(Math.PI * (1.0 - 2.0 * (topLeftPxY / worldPx)))))
-        val southLat = Math.toDegrees(atan(sinh(Math.PI * (1.0 - 2.0 * (bottomRightPxY / worldPx)))))
-        val regionBounds = LatLngBounds.from(northLat, eastLon, southLat, westLon)
-
         val bbox = String.format(Locale.US, "%.2f,%.2f,%.2f,%.2f", minX, minY, maxX, maxY)
 
-        val bkgLayer = when (basemapType) {
-            BasemapType.CARTO_POSITRON -> "web_light"
-            BasemapType.OPENSTREETMAP -> "web"
-        }
-        val bkgFallbackUrl = "$BKG_TOPPLUS_WMS_URL" +
+        val basemapUrl = "$BKG_TOPPLUS_WMS_URL" +
             "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap" +
-            "&LAYERS=$bkgLayer&STYLES=" +
+            "&LAYERS=$BKG_FIXED_LAYER&STYLES=" +
             "&SRS=EPSG:3857" +
             "&WIDTH=$CANVAS_SIZE&HEIGHT=$CANVAS_SIZE" +
             "&BBOX=$bbox" +
@@ -130,135 +111,120 @@ object RadarWidgetRenderer {
             .withNano(0)
             .toInstant()
 
-        data class RadarDownload(
-            val offsetMin: Int,
-            val timeLabel: String,
-            val bitmap: Bitmap?
-        )
+        fun buildRadarUrl(frameInstant: Instant): String {
+            val isoUtc = DateTimeFormatter.ISO_INSTANT.format(frameInstant)
+            return "$DWD_WMS_BASE_URL" +
+                "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap" +
+                "&FORMAT=image/png&TRANSPARENT=true" +
+                "&LAYERS=$DWD_RADAR_LAYER" +
+                "&SRS=EPSG:3857" +
+                "&WIDTH=$CANVAS_SIZE&HEIGHT=$CANVAS_SIZE" +
+                "&BBOX=$bbox" +
+                "&TIME=$isoUtc"
+        }
 
-        val (basemapBitmap, radarDownloads) = coroutineScope {
-            // Try OpenFreeMap vector snapshotter first; fall back seamlessly to BKG WMS if headless EGL fails
-            val baseDeferred = async {
-                renderOpenFreeMapSnapshot(context, basemapType, regionBounds)
-                    ?: downloadBitmap(bkgFallbackUrl)
-            }
-            val radarDeferreds = FORECAST_OFFSETS_MIN.map { offsetMin ->
+        // Phase 1: Fixed BKG basemap + current (0 min) DWD radar in parallel
+        val (basemapBitmap, nowRadarBitmap) = coroutineScope {
+            val baseDeferred = async { downloadBitmap(basemapUrl) }
+            val nowRadarDeferred = async { downloadBitmap(buildRadarUrl(baseInstant)) }
+            Pair(baseDeferred.await(), nowRadarDeferred.await())
+        }
+
+        val firstFrame = composeFrame(
+            basemapBitmap = basemapBitmap,
+            radarBitmap = nowRadarBitmap,
+            hasUserLocation = location != null,
+            timeLabel = "${LOCAL_TIME_FORMATTER.format(baseInstant)} Uhr",
+            offsetMin = 0
+        )
+        nowRadarBitmap?.recycle()
+
+        if (!includeForecastFrames) {
+            basemapBitmap?.recycle()
+            val single = listOf(firstFrame)
+            lastRenderedFrames = single
+            return@withContext single
+        }
+
+        // Deliver frame 0 immediately so zoom feels snappy!
+        onFirstFrameReady?.invoke(firstFrame)
+
+        // Phase 2: Remaining 4 forecast frames (+30, +60, +90, +120) in parallel
+        val forecastFrames = coroutineScope {
+            FORECAST_OFFSETS_MIN.drop(1).map { offsetMin ->
                 async {
                     val frameInstant = baseInstant.plus(offsetMin.toLong(), ChronoUnit.MINUTES)
-                    val isoUtc = DateTimeFormatter.ISO_INSTANT.format(frameInstant)
-                    val localTime = "${LOCAL_TIME_FORMATTER.format(frameInstant)} Uhr"
-                    val wmsUrl = "$DWD_WMS_BASE_URL" +
-                        "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap" +
-                        "&FORMAT=image/png&TRANSPARENT=true" +
-                        "&LAYERS=$DWD_RADAR_LAYER" +
-                        "&SRS=EPSG:3857" +
-                        "&WIDTH=$CANVAS_SIZE&HEIGHT=$CANVAS_SIZE" +
-                        "&BBOX=$bbox" +
-                        "&TIME=$isoUtc"
-                    RadarDownload(offsetMin, localTime, downloadBitmap(wmsUrl))
+                    val radarBitmap = downloadBitmap(buildRadarUrl(frameInstant))
+                    val frame = composeFrame(
+                        basemapBitmap = basemapBitmap,
+                        radarBitmap = radarBitmap,
+                        hasUserLocation = location != null,
+                        timeLabel = "${LOCAL_TIME_FORMATTER.format(frameInstant)} Uhr",
+                        offsetMin = offsetMin
+                    )
+                    radarBitmap?.recycle()
+                    frame
                 }
-            }
-            Pair(baseDeferred.await(), radarDeferreds.awaitAll())
-        }
-
-        val radarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { alpha = 190 }
-        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#381E88E5")
-            style = Paint.Style.FILL
-        }
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.FILL
-        }
-        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1E88E5")
-            style = Paint.Style.FILL
-        }
-
-        val frames = radarDownloads.map { download ->
-            val output = Bitmap.createBitmap(CANVAS_SIZE, CANVAS_SIZE, Bitmap.Config.RGB_565)
-            val canvas = Canvas(output)
-            canvas.drawColor(Color.parseColor("#EEF2F5"))
-
-            if (basemapBitmap != null) {
-                canvas.drawBitmap(basemapBitmap, 0f, 0f, null)
-            }
-            if (download.bitmap != null) {
-                canvas.drawBitmap(download.bitmap, 0f, 0f, radarPaint)
-                download.bitmap.recycle()
-            }
-            if (location != null) {
-                val cx = CANVAS_SIZE / 2f
-                val cy = CANVAS_SIZE / 2f
-                canvas.drawCircle(cx, cy, 12f, haloPaint)
-                canvas.drawCircle(cx, cy, 6f, borderPaint)
-                canvas.drawCircle(cx, cy, 4.2f, dotPaint)
-            }
-
-            val offsetLabel = if (download.offsetMin == 0) {
-                "Aktuell"
-            } else {
-                "+${download.offsetMin} Min."
-            }
-
-            RenderedWidgetFrame(
-                bitmap = output,
-                timeLabel = download.timeLabel,
-                offsetLabel = offsetLabel
-            )
+            }.awaitAll()
         }
 
         basemapBitmap?.recycle()
-        lastRenderedFrames = frames
-        frames
+        val allFrames = listOf(firstFrame) + forecastFrames
+        lastRenderedFrames = allFrames
+        allFrames
     }
 
-    private suspend fun renderOpenFreeMapSnapshot(
-        context: Context,
-        basemapType: BasemapType,
-        bounds: LatLngBounds
-    ): Bitmap? = withTimeoutOrNull(4500L) {
-        withContext(Dispatchers.Main) {
-            runCatching {
-                MapLibre.getInstance(context.applicationContext)
-                val styleUrl = when (basemapType) {
-                    BasemapType.CARTO_POSITRON -> OPENFREEMAP_POSITRON_STYLE_URL
-                    BasemapType.OPENSTREETMAP -> OPENFREEMAP_LIBERTY_STYLE_URL
-                }
-                val options = MapSnapshotter.Options(CANVAS_SIZE, CANVAS_SIZE)
-                    .withStyleBuilder(Style.Builder().fromUri(styleUrl))
-                    .withRegion(bounds)
-                    .withPixelRatio(1f)
-                    .withLogo(false)
+    private fun composeFrame(
+        basemapBitmap: Bitmap?,
+        radarBitmap: Bitmap?,
+        hasUserLocation: Boolean,
+        timeLabel: String,
+        offsetMin: Int
+    ): RenderedWidgetFrame {
+        val output = Bitmap.createBitmap(CANVAS_SIZE, CANVAS_SIZE, Bitmap.Config.RGB_565)
+        val canvas = Canvas(output)
+        canvas.drawColor(Color.parseColor("#EEF2F5"))
 
-                suspendCancellableCoroutine<Bitmap?> { continuation ->
-                    val snapshotter = MapSnapshotter(context.applicationContext, options)
-                    continuation.invokeOnCancellation {
-                        runCatching { snapshotter.cancel() }
-                    }
-                    snapshotter.start(
-                        { snapshot ->
-                            val copy = snapshot.bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                            if (continuation.isActive) {
-                                continuation.resume(copy)
-                            }
-                        },
-                        { _ ->
-                            if (continuation.isActive) {
-                                continuation.resume(null)
-                            }
-                        }
-                    )
-                }
-            }.getOrNull()
+        if (basemapBitmap != null) {
+            canvas.drawBitmap(basemapBitmap, 0f, 0f, null)
         }
+        if (radarBitmap != null) {
+            val radarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { alpha = 190 }
+            canvas.drawBitmap(radarBitmap, 0f, 0f, radarPaint)
+        }
+        if (hasUserLocation) {
+            val cx = CANVAS_SIZE / 2f
+            val cy = CANVAS_SIZE / 2f
+            val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#381E88E5")
+                style = Paint.Style.FILL
+            }
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                style = Paint.Style.FILL
+            }
+            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#1E88E5")
+                style = Paint.Style.FILL
+            }
+            canvas.drawCircle(cx, cy, 12f, haloPaint)
+            canvas.drawCircle(cx, cy, 6f, borderPaint)
+            canvas.drawCircle(cx, cy, 4.2f, dotPaint)
+        }
+
+        val offsetLabel = if (offsetMin == 0) "Aktuell" else "+$offsetMin Min."
+        return RenderedWidgetFrame(
+            bitmap = output,
+            timeLabel = timeLabel,
+            offsetLabel = offsetLabel
+        )
     }
 
     private fun downloadBitmap(urlString: String): Bitmap? {
         return runCatching {
             val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6000
-                readTimeout = 6000
+                connectTimeout = 5000
+                readTimeout = 5000
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", USER_AGENT)
             }
