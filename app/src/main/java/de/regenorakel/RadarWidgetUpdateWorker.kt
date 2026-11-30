@@ -3,6 +3,7 @@ package de.regenorakel
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -20,8 +21,9 @@ class RadarWidgetUpdateWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
-        renderAndPushToAllWidgets(applicationContext, progressive = false)
-        return Result.success()
+        val updated = renderAndPushToAllWidgets(applicationContext, progressive = false)
+        // If network was blocked (e.g. Android Doze while locked), retry automatically on wake/unlock
+        return if (updated) Result.success() else Result.retry()
     }
 
     companion object {
@@ -31,12 +33,12 @@ class RadarWidgetUpdateWorker(
         suspend fun renderAndPushToAllWidgets(
             context: Context,
             progressive: Boolean = true
-        ) {
+        ): Boolean {
             val appCtx = context.applicationContext
             val manager = AppWidgetManager.getInstance(appCtx)
             val component = ComponentName(appCtx, RadarWidgetProvider::class.java)
             val widgetIds = manager.getAppWidgetIds(component)
-            if (widgetIds.isEmpty()) return
+            if (widgetIds.isEmpty()) return true
 
             val prefs = AppPreferences(appCtx)
             val location = LocationHelper.getBestLastKnownLocation(appCtx)
@@ -53,7 +55,6 @@ class RadarWidgetUpdateWorker(
                 includeForecastFrames = autoPlay,
                 onFirstFrameReady = if (progressive && autoPlay) {
                     { firstFrame ->
-                        // Push frame 0 immediately so zoom responds in ~200ms
                         val previewViews = RadarWidgetProvider.buildRemoteViews(
                             context = appCtx,
                             frames = listOf(firstFrame),
@@ -69,6 +70,9 @@ class RadarWidgetUpdateWorker(
                 }
             )
 
+            // Do not overwrite an existing valid widget with empty/failed frames
+            if (frames.isEmpty()) return false
+
             val finalViews = RadarWidgetProvider.buildRemoteViews(
                 context = appCtx,
                 frames = frames,
@@ -78,6 +82,7 @@ class RadarWidgetUpdateWorker(
             for (widgetId in widgetIds) {
                 manager.updateAppWidget(widgetId, finalViews)
             }
+            return true
         }
 
         fun enqueueImmediate(context: Context) {
@@ -113,6 +118,7 @@ class RadarWidgetUpdateWorker(
                 TimeUnit.MINUTES
             )
                 .setConstraints(constraints)
+                .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
                 .build()
 
             WorkManager.getInstance(context.applicationContext)

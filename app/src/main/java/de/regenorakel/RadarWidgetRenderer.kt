@@ -34,7 +34,7 @@ data class RenderedWidgetFrame(
 
 object RadarWidgetRenderer {
 
-    // 256x256 RGB_565 = 128 KB per frame -> 5 frames = 640 KB (safely under Android 1 MB Binder limit)
+    // 256x256 RGB_565 = 128 KB per frame -> 3 frames = 384 KB (safely under Android 1 MB Binder limit)
     private const val CANVAS_SIZE = 256
     private const val TILE_SIZE = 256
     private const val ORIGIN_SHIFT = 20037508.342789244 // Math.PI * 6378137.0
@@ -48,7 +48,7 @@ object RadarWidgetRenderer {
     private val LOCAL_TIME_FORMATTER: DateTimeFormatter =
         DateTimeFormatter.ofPattern("HH:mm").withZone(LOCAL_ZONE)
 
-    // Cache last 6 BKG basemaps by bbox so zooming back and forth is near-instant
+    // In-memory LRU cache of last 6 BKG basemaps by bbox
     private val basemapCache = object : LruCache<String, Bitmap>(6) {}
 
     // In-memory cache of last rendered frames for instant Play/Pause and digital zoom preview
@@ -56,10 +56,6 @@ object RadarWidgetRenderer {
     var lastRenderedFrames: List<RenderedWidgetFrame> = emptyList()
         private set
 
-    /**
-     * Generates an instant (<20ms, zero-network) digital zoom preview of the cached frame
-     * (from memory or disk fallback after process restart).
-     */
     fun createInstantZoomPreview(context: Context, zoomDelta: Int): RenderedWidgetFrame? {
         val memCurrent = lastRenderedFrames.firstOrNull()
         val src = memCurrent?.bitmap ?: run {
@@ -95,9 +91,9 @@ object RadarWidgetRenderer {
     }
 
     /**
-     * Progressive two-phase render (3 lightweight frames = 384 KB total Binder payload):
-     * 1) Fetches/reuses the fixed BKG basemap + current radar frame in parallel and invokes [onFirstFrameReady].
-     * 2) Downloads the remaining 2 radar overlays in parallel, reuses the basemap, and returns all 3 frames.
+     * Progressive two-phase render (3 lightweight frames = 384 KB total Binder payload).
+     * Returns emptyList() if the network is unavailable (e.g. Doze mode) so callers never
+     * overwrite a valid widget with a blank gray image and WorkManager can retry automatically.
      */
     suspend fun renderForecastFrames(
         context: Context,
@@ -133,6 +129,7 @@ object RadarWidgetRenderer {
         val minY = ORIGIN_SHIFT - (bottomRightPxY / worldPx) * 2.0 * ORIGIN_SHIFT
 
         val bbox = String.format(Locale.US, "%.2f,%.2f,%.2f,%.2f", minX, minY, maxX, maxY)
+        val basemapCacheKey = "${clampedZoom}_${bbox.hashCode()}"
 
         val basemapUrl = "$BKG_TOPPLUS_WMS_URL" +
             "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap" +
@@ -157,18 +154,21 @@ object RadarWidgetRenderer {
         val nowOffset = if (offsets.contains(0)) 0 else offsets.first()
         val nowInstant = baseInstant.plus(nowOffset.toLong(), ChronoUnit.MINUTES)
 
-        // Phase 1: Cached/fast BKG basemap + current (0 min) radar frame in parallel
+        // Phase 1: Cached/disk/network BKG basemap + current radar frame in parallel
         val (basemapBitmap, nowRadarBitmap) = coroutineScope {
             val baseDeferred = async {
-                synchronized(basemapCache) { basemapCache.get(bbox) }
-                    ?: downloadBitmap(basemapUrl, timeoutMs = 5000)?.also { fresh ->
-                        synchronized(basemapCache) { basemapCache.put(bbox, fresh) }
-                    }
+                loadOrFetchBasemap(context, basemapCacheKey, basemapUrl)
             }
             val nowRadarDeferred = async {
-                downloadBitmapWithRetry(buildRadarUrl(nowInstant))
+                downloadBitmap(buildRadarUrl(nowInstant), timeoutMs = 8000)
             }
             Pair(baseDeferred.await(), nowRadarDeferred.await())
+        }
+
+        // CRITICAL: Never overwrite the widget with a blank gray image if basemap failed (e.g. Doze mode)!
+        if (basemapBitmap == null) {
+            nowRadarBitmap?.recycle()
+            return@withContext emptyList()
         }
 
         val nowFrame = composeFrame(
@@ -180,7 +180,7 @@ object RadarWidgetRenderer {
         )
         nowRadarBitmap?.recycle()
 
-        // Persist latest frame 0 on disk so instant zoom preview works even after process restart
+        // Persist latest valid frame 0 on disk for instant zoom preview
         runCatching {
             val cacheFile = File(context.cacheDir, "widget_last_frame.png")
             FileOutputStream(cacheFile).use { fos ->
@@ -196,12 +196,12 @@ object RadarWidgetRenderer {
 
         onFirstFrameReady?.invoke(nowFrame)
 
-        // Phase 2: Remaining 4 forecast frames in parallel
+        // Phase 2: Remaining 2 forecast frames in parallel
         val remainingFramesMap = coroutineScope {
             offsets.filter { it != nowOffset }.map { offsetMin ->
                 async {
                     val frameInstant = baseInstant.plus(offsetMin.toLong(), ChronoUnit.MINUTES)
-                    val radarBitmap = downloadBitmapWithRetry(buildRadarUrl(frameInstant))
+                    val radarBitmap = downloadBitmap(buildRadarUrl(frameInstant), timeoutMs = 8000)
                     val frame = composeFrame(
                         basemapBitmap = basemapBitmap,
                         radarBitmap = radarBitmap,
@@ -222,8 +222,42 @@ object RadarWidgetRenderer {
         allFrames
     }
 
+    private fun loadOrFetchBasemap(
+        context: Context,
+        cacheKey: String,
+        basemapUrl: String
+    ): Bitmap? {
+        synchronized(basemapCache) {
+            basemapCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+        }
+
+        val basemapDir = File(context.cacheDir, "widget_basemaps").apply { mkdirs() }
+        val diskFile = File(basemapDir, "base_$cacheKey.png")
+        if (diskFile.exists()) {
+            val fromDisk = runCatching { BitmapFactory.decodeFile(diskFile.absolutePath) }.getOrNull()
+            if (fromDisk != null) {
+                synchronized(basemapCache) { basemapCache.put(cacheKey, fromDisk) }
+                return fromDisk
+            }
+        }
+
+        val fresh = downloadBitmap(basemapUrl, timeoutMs = 10_000) ?: return null
+        synchronized(basemapCache) { basemapCache.put(cacheKey, fresh) }
+        runCatching {
+            // Keep disk cache tidy (max 8 basemaps)
+            val existing = basemapDir.listFiles()?.sortedBy { it.lastModified() }.orEmpty()
+            if (existing.size >= 8) {
+                existing.take(existing.size - 7).forEach { it.delete() }
+            }
+            FileOutputStream(diskFile).use { fos ->
+                fresh.compress(Bitmap.CompressFormat.PNG, 90, fos)
+            }
+        }
+        return fresh
+    }
+
     private fun composeFrame(
-        basemapBitmap: Bitmap?,
+        basemapBitmap: Bitmap,
         radarBitmap: Bitmap?,
         hasUserLocation: Boolean,
         timeLabel: String,
@@ -233,7 +267,7 @@ object RadarWidgetRenderer {
         val canvas = Canvas(output)
         canvas.drawColor(Color.parseColor("#EEF2F5"))
 
-        if (basemapBitmap != null && !basemapBitmap.isRecycled) {
+        if (!basemapBitmap.isRecycled) {
             canvas.drawBitmap(basemapBitmap, 0f, 0f, null)
         }
         if (radarBitmap != null) {
@@ -265,11 +299,6 @@ object RadarWidgetRenderer {
             timeLabel = timeLabel,
             offsetLabel = RadarProvider.formatOffsetLabel(offsetMin)
         )
-    }
-
-    private fun downloadBitmapWithRetry(urlString: String): Bitmap? {
-        // Keep widget snappy: single fast 4.5s attempt instead of blocking up to 16s on slow DWD nodes
-        return downloadBitmap(urlString, timeoutMs = 4500)
     }
 
     private fun downloadBitmap(urlString: String, timeoutMs: Int): Bitmap? {

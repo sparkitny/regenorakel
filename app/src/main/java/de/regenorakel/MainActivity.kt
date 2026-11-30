@@ -22,4 +22,9 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        RadarWidgetUpdateWorker.enqueueImmediate(this)
+    }
 }
