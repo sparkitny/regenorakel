@@ -140,13 +140,23 @@ class RadarWidgetProvider : AppWidgetProvider() {
         private val FRAME_IMAGE_IDS = intArrayOf(
             R.id.widget_frame_image_0,
             R.id.widget_frame_image_1,
-            R.id.widget_frame_image_2
+            R.id.widget_frame_image_2,
+            R.id.widget_frame_image_3,
+            R.id.widget_frame_image_4,
+            R.id.widget_frame_image_5,
+            R.id.widget_frame_image_6,
+            R.id.widget_frame_image_7
         )
 
         private val FRAME_TIME_IDS = intArrayOf(
             R.id.widget_frame_time_0,
             R.id.widget_frame_time_1,
-            R.id.widget_frame_time_2
+            R.id.widget_frame_time_2,
+            R.id.widget_frame_time_3,
+            R.id.widget_frame_time_4,
+            R.id.widget_frame_time_5,
+            R.id.widget_frame_time_6,
+            R.id.widget_frame_time_7
         )
 
         fun buildRemoteViews(

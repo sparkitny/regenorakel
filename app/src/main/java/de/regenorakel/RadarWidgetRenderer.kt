@@ -34,8 +34,8 @@ data class RenderedWidgetFrame(
 
 object RadarWidgetRenderer {
 
-    // 256x256 RGB_565 = 128 KB per frame -> 3 frames = 384 KB (safely under Android 1 MB Binder limit)
-    private const val CANVAS_SIZE = 256
+    // 208x208 RGB_565 = 84.5 KB per frame -> 8 frames = ~676 KB (safely under Android 1 MB Binder limit)
+    private const val CANVAS_SIZE = 208
     private const val TILE_SIZE = 256
     private const val ORIGIN_SHIFT = 20037508.342789244 // Math.PI * 6378137.0
 
@@ -129,7 +129,7 @@ object RadarWidgetRenderer {
         val minY = ORIGIN_SHIFT - (bottomRightPxY / worldPx) * 2.0 * ORIGIN_SHIFT
 
         val bbox = String.format(Locale.US, "%.2f,%.2f,%.2f,%.2f", minX, minY, maxX, maxY)
-        val basemapCacheKey = "${clampedZoom}_${bbox.hashCode()}"
+        val basemapCacheKey = "${CANVAS_SIZE}_${clampedZoom}_${bbox.hashCode()}"
 
         val basemapUrl = "$BKG_TOPPLUS_WMS_URL" +
             "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap" +
